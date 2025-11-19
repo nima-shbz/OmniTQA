@@ -1,0 +1,7 @@
+numpy
+pandas
+litellm
+openai
+sqlglot
+matplotlib
+ipykernel

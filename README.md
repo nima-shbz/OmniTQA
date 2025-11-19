@@ -35,9 +35,11 @@ A Jupyter Notebook used for:
 `test.ipynb` is the main entry point for running experiments and testing the code interactively.
 
 ### Prerequisites
-1.  Ensure you have the `o2_semi` conda environment activated.
+1.  Ensure you have the `o2_semi` conda environment activated (Python 3.11 recommended).
     ```bash
+    conda create -n o2_semi python=3.11
     conda activate o2_semi
+    pip install -r requirements.txt
     ```
 2.  Make sure you have the necessary API keys configured (e.g., `OPENAI_API_KEY`) in your environment variables.
 
