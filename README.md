@@ -77,7 +77,7 @@ OmniTQA is evaluated on a diverse suite of structured and semi-structured TQA be
 | [FeTaQA](https://github.com/Yale-LILY/FeTaQA) | CC BY-SA 4.0 | Yale LILY Lab |
 | [HybridQA](https://github.com/wenhuchen/HybridQA) | MIT | Wenhu Chen |
 | [TAT-QA](https://github.com/NExTplusplus/TAT-QA) | CC BY 4.0 | NExT++, NUS |
-| [RepairTQA](https://openreview.net/forum?id=QTgx2ThiAb) (S1–S5, M1–M2) | CC BY 4.0 | Megagon Labs |
+| [RepairTQA](https://github.com/megagonlabs/RePairTQA) (S1–S5, M1–M2) | BSD 3-Clause | Megagon Labs |
 
 ## Technical Report
 
