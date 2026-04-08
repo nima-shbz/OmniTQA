@@ -8,15 +8,12 @@ Each method uses shared utilities from src.utils and prompts from src.prompts.
 """
 
 from typing import Dict, Any, Optional, List, Tuple
-import os
-import re
 import json
 import sqlite3
 import logging
 import time
 from copy import deepcopy
 from dataclasses import dataclass
-import networkx as nx
 
 from .prompts import (
     build_vanilla_prompt,
@@ -25,7 +22,22 @@ from .prompts import (
     build_batch_prompt,
     build_join_prompt,
 )
-from .utils import _markdown_table_text
+from .utils import (
+    extract_answer_from_json,
+    _preview_table,
+    _resolve_initial_table_name,
+    _extract_sql_only,
+    _safe_execute_select,
+    _create_temp_from_select,
+    get_topological_order,
+    _extract_decomposition_graph,
+    _get_table_schema,
+    _create_llm_call_wrapper,
+    _calculate_batch_size,
+    _parse_json_safe,
+    _create_table_from_json_schema,
+    _insert_json_rows,
+)
 
 # Configure logging for batch operations
 logger = logging.getLogger(__name__)
@@ -98,7 +110,6 @@ def LLM_NL2SQL(
     allow_refine: bool = True,
     use_raw_table: bool = True,
     verbalized: bool = False,
-    # Dependencies injected from notebook
     build_sqlite_from_sample=None,
     schema_md_from_sqlite=None,
     build_nl2sql_messages=None,
@@ -300,40 +311,8 @@ def LLM_NL2SQL(
 
 
 # =============================================================================
-# APPROACH 2: VanillaLLM - Helper Functions
+# APPROACH 2: VanillaLLM
 # =============================================================================
-def extract_answer_from_json(text: str) -> Tuple[Any, Optional[str]]:
-    """
-    Extract answer from JSON response.
-
-    Args:
-        text: Raw LLM response text
-
-    Returns:
-        Tuple of (answer, error_message)
-    """
-    try:
-        # Try to find JSON in response
-        json_match = re.search(r"\{.*\}", text, re.DOTALL)
-        if json_match:
-            json_str = json_match.group(0)
-            data = json.loads(json_str)
-            answer = data.get("Answer") or data.get("answer")
-            return answer, None
-        else:
-            # No JSON found, return raw text
-            return text.strip(), None
-    except json.JSONDecodeError as e:
-        return None, f"JSON parse error: {str(e)}"
-    except Exception as e:
-        return None, f"Extraction error: {str(e)}"
-
-
-# =============================================================================
-# APPROACH 2: VanillaLLM - Main Function
-# =============================================================================
-
-
 def VanillaLLM(
     sample: Dict[str, Any],
     model: str,
@@ -461,358 +440,8 @@ def VanillaLLM(
 
 
 # =============================================================================
-# APPROACH 3: OmniTQA - Helper Functions
+# APPROACH 3: OmniTQA - Batch Execution Engine
 # =============================================================================
-
-
-def _preview_table(conn: sqlite3.Connection, table_name: str, limit: int = 6) -> str:
-    """Return a small preview of the current table as Markdown (headers + a few rows)."""
-    try:
-        cur = conn.cursor()
-        cur.execute(f'SELECT * FROM "{table_name}" LIMIT {limit}')
-        rows = cur.fetchall()
-        cols = [d[0] for d in cur.description]
-        return _markdown_table_text(cols, rows, table_name=table_name)
-    except Exception as e:
-        return f"(preview failed for {table_name}: {e})"
-
-
-def _resolve_initial_table_name(
-    sample: Dict[str, Any],
-    conn: sqlite3.Connection,
-    default_name: str = "table_sql",
-    use_raw_table: bool = True,
-) -> str:
-    """
-    Resolve the current table name for the FIRST step:
-    - If use_raw_table and raw_table/raw_tables contain table_names, use the first one.
-    - Else if sample has 'table_names', use its first one.
-    - Else fall back to default_name.
-    - Validate existence in SQLite; if missing, fall back to default_name.
-    """
-    name = None
-    if use_raw_table:
-        rt = sample.get("raw_table") or sample.get("raw_tables")
-        if rt:
-            tnames = rt.get("table_names") or []
-            if tnames:
-                name = tnames[0]
-
-    if not name:
-        tnames2 = sample.get("table_names") or []
-        if tnames2:
-            name = tnames2[0]
-
-    if not name:
-        name = default_name
-
-    # Validate the table exists; if not, fall back.
-    try:
-        conn.execute(f'SELECT 1 FROM "{name}" LIMIT 1')
-        return name
-    except Exception:
-        # As last resort, try default_name
-        try:
-            conn.execute(f'SELECT 1 FROM "{default_name}" LIMIT 1')
-            return default_name
-        except Exception:
-            # If neither exists, just return the candidate; execution will surface errors later.
-            return name
-
-
-def _extract_sql_only(text: str) -> str:
-    """Extract the SQL from the LLM output (first code block or first SELECT/CREATE)."""
-    m = re.search(r"```(?:sql)?\s*(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
-    if m:
-        return m.group(1).strip()
-    m = re.search(
-        r"((?:WITH|SELECT|CREATE)\s.+)", text, flags=re.DOTALL | re.IGNORECASE
-    )
-    return m.group(1).strip() if m else text.strip()
-
-
-def _safe_execute_select(
-    conn: sqlite3.Connection, sql: str
-) -> Tuple[List[tuple], List[str]]:
-    """Execute SQL and return rows and columns; raise on error."""
-    cur = conn.cursor()
-    cur.execute(sql)
-    rows = cur.fetchall()
-    cols = [d[0] for d in cur.description] if cur.description else []
-    return rows, cols
-
-
-def _create_temp_from_select(conn: sqlite3.Connection, dst_table: str, select_sql: str):
-    """Create (or replace) a temporary table from a SELECT ..."""
-    cur = conn.cursor()
-    cur.execute(f'DROP TABLE IF EXISTS "{dst_table}"')
-    cur.execute(f'CREATE TEMP TABLE "{dst_table}" AS ' + select_sql)
-
-
-def _safe_execute_select(
-    conn: sqlite3.Connection, sql: str
-) -> Tuple[List[tuple], List[str]]:
-    """Execute SQL and return rows and columns; raise on error."""
-    cur = conn.cursor()
-    cur.execute(sql)
-    rows = cur.fetchall()
-    cols = [d[0] for d in cur.description] if cur.description else []
-    return rows, cols
-
-
-def get_topological_order(steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """
-    Sorts the steps into the correct execution order (dependencies first).
-    Raises ValueError if the LLM created a logical loop.
-    """
-    G = nx.DiGraph()
-
-    # 1. Build the Graph
-    for step in steps:
-        # We store the full step data in the node for easy retrieval later
-        G.add_node(step["id"], data=step)
-
-        # Add edges: Parent -> Child (Parent must execute before Child)
-        for parent_id in step["parent"]:
-            if parent_id not in [s["id"] for s in steps]:
-                # Optional: Handle hallucinated parent IDs
-                print(
-                    f"Warning: Step {step['id']} references missing parent {parent_id}"
-                )
-                continue
-            G.add_edge(parent_id, step["id"])
-
-    # 2. Check for Cycles (e.g., A depends on B, B depends on A)
-    if not nx.is_directed_acyclic_graph(G):
-        try:
-            cycle = nx.find_cycle(G)
-            raise ValueError(f"Graph Logic Error: Cycle detected in steps {cycle}")
-        except nx.NetworkXNoCycle:
-            raise ValueError("Graph Logic Error: Cycle detected.")
-
-    # 3. Topological Sort
-    # Returns a list of node IDs in order
-    sorted_ids = list(nx.topological_sort(G))
-
-    # 4. Hydrate: Return the full step objects in order
-    return [G.nodes[step_id]["data"] for step_id in sorted_ids]
-
-
-def _extract_decomposition_graph(text: str) -> List[Dict[str, Any]]:
-    """
-    Extracts and parses the list of decomposition plans from LLM output.
-    Returns a list of plan dictionaries, each containing 'steps' and 'note'.
-    """
-    try:
-        # 1. Regex to find JSON content within Markdown fences or standalone
-        pattern = r"```(?:json)?\s*(\{.*?\})\s*```"
-        match = re.search(pattern, text, re.DOTALL)
-
-        if match:
-            json_str = match.group(1)
-        else:
-            # Fallback: Locate outermost braces
-            start = text.find("{")
-            end = text.rfind("}") + 1
-            if start == -1 or end == 0:
-                raise ValueError("No JSON object found in text.")
-            json_str = text[start:end]
-
-        # 2. Parse JSON
-        data = json.loads(json_str)
-
-        # 3. Validate Root Structure
-        if "plans" not in data:
-            # Backwards compatibility: If the LLM returns the old single-plan format
-            if "steps" in data:
-                data = {"plans": [data]}
-            else:
-                raise ValueError("JSON is missing the root 'plans' key.")
-
-        extracted_plans = []
-
-        # 4. Iterate over plans
-        for plan_idx, plan in enumerate(data["plans"]):
-            if "steps" not in plan:
-                continue  # Skip malformed plans
-
-            steps = plan["steps"]
-            note = plan.get("note", None)
-
-            # 5. Normalize and Validate Steps within this plan
-            normalized_steps = []
-            for i, step in enumerate(steps):
-                if not all(k in step for k in ("id", "action", "parent")):
-                    raise ValueError(
-                        f"Plan {plan_idx}, Step {i} is missing required fields."
-                    )
-
-                # Ensure 'parent' is always a list
-                if not isinstance(step["parent"], list):
-                    step["parent"] = [step["parent"]] if step["parent"] else []
-
-                normalized_steps.append(step)
-
-            extracted_plans.append({"steps": normalized_steps, "note": note})
-
-        return extracted_plans
-
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Failed to decode JSON: {e}")
-
-
-def _get_table_schema(
-    conn: sqlite3.Connection, table_name: str, preview_rows=6, include_row_count=True
-) -> str:
-    """
-    Get the schema and optional preview of a specific table in markdown format.
-
-    Args:
-        conn: SQLite database connection
-        table_name: Name of the table to describe
-        preview_rows: Number of sample rows to show (0 = schema only, no preview)
-        include_row_count: If True, include total row count
-
-    Returns:
-        Markdown formatted schema with optional preview and row count
-    """
-
-    def qident(name: str) -> str:
-        """Safely quote SQL identifiers."""
-        return '"' + str(name).replace('"', '""') + '"'
-
-    cur = conn.cursor()
-
-    try:
-        # Get column information using PRAGMA table_info
-        cols = cur.execute(f"PRAGMA table_info({qident(table_name)})").fetchall()
-    except Exception as e:
-        return f"Table {table_name}\n_(Failed to get schema: {e})_"
-
-    if not cols:
-        return f"Table {table_name}\n_(no columns)_"
-
-    # Format header: "column_name (TYPE)"
-    header = [f"{c[1]} ({c[2]})" if c[2] else str(c[1]) for c in cols]
-
-    # Get total row count if requested
-    row_count_info = ""
-    if include_row_count:
-        try:
-            count_result = cur.execute(
-                f"SELECT COUNT(*) FROM {qident(table_name)};"
-            ).fetchone()
-            total_rows = count_result[0] if count_result else 0
-            row_count_info = f" (Total rows: {total_rows})"
-        except Exception as e:
-            row_count_info = f" (row count failed: {e})"
-
-    # Build markdown table with schema
-    col_line = " | ".join(header)
-    sep_line = " | ".join(["---"] * len(header))
-
-    # Add preview rows if requested
-    body = ""
-    if preview_rows > 0:
-        try:
-            rows = cur.execute(
-                f"SELECT * FROM {qident(table_name)} LIMIT {int(preview_rows)};"
-            ).fetchall()
-            body = "\n" + "\n".join(
-                "| " + " | ".join(str(v) for v in r) + " |" for r in rows
-            )
-        except Exception as e:
-            body = f"\n_(preview failed: {e})_"
-
-    return f"Table {table_name}{row_count_info}\n| {col_line} |\n| {sep_line} |{body}"
-
-
-def _create_llm_call_wrapper(
-    call_llm_func,
-    max_retries: int = 2,
-    verbose: bool = False,
-    return_usage: bool = False,
-):
-    """
-    Creates a wrapper around call_llm_func that adds exponential backoff retry logic.
-
-    Args:
-        call_llm_func: Original LLM call function
-        max_retries: Maximum number of retry attempts
-        verbose: Enable verbose logging
-
-    Returns:
-        Wrapped function with retry logic
-    """
-
-    def call_llm_with_retry(
-        prompt, model, api_key, return_usage=return_usage, **kwargs
-    ):
-        for attempt in range(max_retries + 1):
-            try:
-                # Explicitly pass return_usage to the inner function
-                return call_llm_func(
-                    prompt,
-                    model=model,
-                    api_key=api_key,
-                    return_usage=return_usage,
-                    **kwargs,
-                )
-            except Exception as e:
-                if attempt < max_retries:
-                    # Exponential backoff: 1s, 2s, 4s, ...
-                    wait_time = 2**attempt
-                    if verbose:
-                        logger.warning(
-                            f"LLM call failed (attempt {attempt + 1}/{max_retries + 1}), "
-                            f"retrying in {wait_time}s: {str(e)[:100]}"
-                        )
-                    time.sleep(wait_time)
-                else:
-                    if verbose:
-                        logger.error(
-                            f"LLM call failed after {max_retries + 1} attempts: {str(e)}"
-                        )
-                    raise
-
-    return call_llm_with_retry
-
-
-def _calculate_batch_size(
-    base_batch_size: int, token_budget: Optional[int], cols_count: int
-) -> int:
-    """
-    Calculate effective batch size based on token budget.
-
-    Args:
-        base_batch_size: Base batch size (e.g., 100)
-        token_budget: Optional token budget to constrain size
-        cols_count: Number of columns in the data
-
-    Returns:
-        Effective batch size respecting token budget
-    """
-    if token_budget is None:
-        return base_batch_size
-
-    # Rough estimation: 1 row ≈ 50 tokens + 10 tokens per column
-    estimated_tokens_per_row = 50 + (10 * cols_count)
-
-    if estimated_tokens_per_row <= 0:
-        return base_batch_size
-
-    max_batch_size = max(1, token_budget // estimated_tokens_per_row)
-
-    # Return minimum of base and token-budget-constrained size
-    effective_size = min(base_batch_size, max_batch_size)
-
-    if effective_size < base_batch_size:
-        logger.debug(
-            f"Reduced batch size from {base_batch_size} to {effective_size} "
-            f"due to token budget {token_budget}"
-        )
-
-    return effective_size
 
 
 def _execute_llm_batched(
@@ -1620,175 +1249,6 @@ def _batch_aggregate_recursive(
         logger.exception(f"Exception in _batch_aggregate_recursive: {e}")
 
     return result
-
-
-def _parse_json_safe(text: str) -> Tuple[Any, Optional[str]]:
-    """
-    Safely parse JSON from LLM response with proper error handling and logging.
-
-    Args:
-        text: Raw text response from LLM
-
-    Returns:
-        Tuple of (parsed_data, error_message):
-        - parsed_data: The parsed JSON object/array, or None if parsing failed
-        - error_message: Description of error if parsing failed, None if successful
-    """
-    if not text or not isinstance(text, str):
-        return None, f"Invalid input: expected string, got {type(text)}"
-
-    try:
-        # Try to find JSON array first
-        start = text.find("[")
-        end = text.rfind("]") + 1
-
-        if start != -1 and end > start:
-            # Found array
-            json_str = text[start:end]
-        else:
-            # Try to find JSON object
-            start = text.find("{")
-            end = text.rfind("}") + 1
-
-            if start != -1 and end > start:
-                # Found object
-                json_str = text[start:end]
-            else:
-                # No JSON structure found
-                return None, f"No JSON structure found in response: {text[:100]}..."
-
-        # Parse the JSON
-        parsed = json.loads(json_str)
-        return parsed, None
-
-    except json.JSONDecodeError as e:
-        error_msg = (
-            f"JSON decode error: {str(e)} at position {e.pos}. Text: {text[:100]}..."
-        )
-        logger.error(error_msg)
-        return None, error_msg
-
-    except Exception as e:
-        error_msg = f"Unexpected error parsing JSON: {type(e).__name__}: {str(e)}"
-        logger.error(error_msg)
-        return None, error_msg
-
-
-def _infer_sqlite_type(value: Any) -> str:
-    """
-    Infer SQLite type from Python value.
-
-    Args:
-        value: Python value to infer type from
-
-    Returns:
-        SQLite type string (INTEGER, REAL, TEXT, BLOB)
-    """
-    if value is None:
-        return "TEXT"  # fallback for NULL
-    if isinstance(value, bool):
-        return "INTEGER"  # SQLite uses INTEGER for booleans
-    if isinstance(value, int):
-        return "INTEGER"
-    if isinstance(value, float):
-        return "REAL"
-    if isinstance(value, (bytes, bytearray)):
-        return "BLOB"
-    return "TEXT"  # strings and everything else
-
-
-def _create_table_from_json_schema(conn, table_name, rows):
-    """
-    Create SQLite table from JSON rows with proper type inference.
-
-    Args:
-        conn: SQLite connection
-        table_name: Output table name
-        rows: List of dict rows to infer schema from
-    """
-    if not rows or not isinstance(rows, list) or len(rows) == 0:
-        # Create minimal fallback table
-        conn.execute(f'CREATE TABLE IF NOT EXISTS "{table_name}" (result TEXT)')
-        return
-
-    # Get column names from first row
-    first_row = rows[0]
-    if not isinstance(first_row, dict):
-        # Handle non-dict rows
-        conn.execute(f'CREATE TABLE IF NOT EXISTS "{table_name}" (value TEXT)')
-        return
-
-    cols = list(first_row.keys())
-    if not cols:
-        conn.execute(f'CREATE TABLE IF NOT EXISTS "{table_name}" (value TEXT)')
-        return
-
-    # Infer types by scanning first batch of rows
-    inferred_types = {col: "TEXT" for col in cols}
-
-    for row in rows[: min(10, len(rows))]:  # Scan first 10 rows for type inference
-        if not isinstance(row, dict):
-            continue
-
-        for col in cols:
-            if col in row and row[col] is not None:
-                inferred_types[col] = _infer_sqlite_type(row[col])
-                break  # Found non-null value for this column
-
-    # Build CREATE TABLE statement
-    col_defs = ", ".join([f'"{col}" {inferred_types[col]}' for col in cols])
-    create_sql = f'CREATE TABLE IF NOT EXISTS "{table_name}" ({col_defs})'
-
-    try:
-        conn.execute(create_sql)
-        logger.debug(
-            f"Created table '{table_name}' with {len(cols)} columns: {col_defs}"
-        )
-    except sqlite3.OperationalError as e:
-        logger.error(f"Failed to create table '{table_name}': {str(e)}")
-        raise
-
-
-def _insert_json_rows(conn, table_name, rows):
-    """
-    Insert JSON rows into SQLite table with error handling.
-
-    Args:
-        conn: SQLite connection
-        table_name: Target table name
-        rows: List of dict rows to insert
-    """
-    if not rows or len(rows) == 0:
-        return
-
-    # Ensure all rows are dicts
-    rows = [r if isinstance(r, dict) else {"value": r} for r in rows]
-
-    # Get columns from first row
-    cols = list(rows[0].keys())
-    if not cols:
-        logger.warning(f"No columns to insert into '{table_name}'")
-        return
-
-    try:
-        placeholders = ",".join(["?"] * len(cols))
-        values = [[r.get(c) for c in cols] for r in rows]
-
-        # Build INSERT statement with proper column names
-        col_names = ", ".join([f'"{c}"' for c in cols])
-        insert_sql = f'INSERT INTO "{table_name}" ({col_names}) VALUES ({placeholders})'
-        conn.executemany(insert_sql, values)
-        conn.commit()
-        logger.debug(f"Inserted {len(rows)} rows into '{table_name}'")
-
-    except Exception as e:
-        logger.error(f"Error inserting {len(rows)} rows into '{table_name}': {str(e)}")
-        raise
-
-
-# =============================================================================
-# APPROACH 3: OmniTQA - Main Function
-# =============================================================================
 
 
 def OmniTQA(
