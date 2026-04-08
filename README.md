@@ -1,6 +1,6 @@
 # OmniTQA
 
-**A Cost-Aware System for Hybrid Query Processing over Semi-Structured Data**
+**[A Cost-Aware System for Hybrid Query Processing over Semi-Structured Data](https://arxiv.org/pdf/2604.02444)**
 
 > Nima Shahbazi, Seiji Maekawa, Nikita Bhutani, Estevam Hruschka  
 > Megagon Labs
@@ -52,14 +52,14 @@ The main entry point is the Jupyter notebook [`omnitqa.ipynb`](omnitqa.ipynb), w
 
 OmniTQA is evaluated on a diverse suite of structured and semi-structured TQA benchmarks:
 
-| Benchmark | License | Copyright Holder |
-|---|---|---|
-| [WikiSQL](https://github.com/salesforce/WikiSQL) | BSD-3-Clause | Salesforce |
-| [WikiTableQuestions](https://github.com/ppasupat/WikiTableQuestions) | CC BY-SA 4.0 | Panupong Pasupat, Stanford NLP |
-| [FeTaQA](https://github.com/Yale-LILY/FeTaQA) | CC BY-SA 4.0 | Yale LILY Lab |
-| [HybridQA](https://github.com/wenhuchen/HybridQA) | MIT | Wenhu Chen |
-| [TAT-QA](https://github.com/NExTplusplus/TAT-QA) | CC BY 4.0 | NExT++, NUS |
-| [RepairTQA](https://github.com/megagonlabs/RePairTQA) (S1–S5, M1–M2) | BSD 3-Clause | Megagon Labs |
+| ID | OSS Component Name | Modified | Copyright Holder | Upstream Link | License |
+|---|---|---|---|---|---|
+| 1 | WikiSQL | No | Salesforce | [link](https://github.com/salesforce/WikiSQL) | BSD-3-Clause |
+| 2 | WikiTableQuestions | No | Panupong Pasupat, Stanford NLP | [link](https://github.com/ppasupat/WikiTableQuestions) | CC BY-SA 4.0 |
+| 3 | FeTaQA | Yes | Yale LILY Lab | [link](https://github.com/Yale-LILY/FeTaQA) | CC BY-SA 4.0 |
+| 4 | HybridQA | Yes | Wenhu Chen | [link](https://github.com/wenhuchen/HybridQA) | MIT |
+| 5 | TAT-QA | Yes | NExT++, NUS | [link](https://github.com/NExTplusplus/TAT-QA) | CC BY 4.0 |
+| 6 | RepairTQA (S1–S5, M1–M2) | No | Megagon Labs | [link](https://github.com/megagonlabs/RePairTQA) | BSD-3-Clause |
 
 ## Technical Report
 

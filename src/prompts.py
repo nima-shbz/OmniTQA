@@ -7,7 +7,7 @@ Contains all LLM prompt construction functions used by the three approaches
 
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 
 def build_nl2sql_messages(schema: str, question: str) -> List[Dict[str, str]]:
