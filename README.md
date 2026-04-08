@@ -66,19 +66,6 @@ Set your API key before running:
 export OPENAI_API_KEY="your-key-here"
 ```
 
-## Evaluation Benchmarks
-
-OmniTQA is evaluated on a diverse suite of structured and semi-structured TQA benchmarks:
-
-| Benchmark | Type |
-|---|---|
-| [WikiSQL](https://github.com/salesforce/WikiSQL) | Single-table, simple lookup |
-| [WikiTableQuestions](https://github.com/ppasupat/WikiTableQuestions) | Single-table, compositional |
-| [FeTaQA](https://github.com/Yale-LILY/FeTaQA) | Free-form answer generation |
-| [HybridQA](https://github.com/wenhuchen/HybridQA) | Table + text hybrid QA |
-| [TAT-QA](https://github.com/NExTplusplus/TAT-QA) | Financial numerical reasoning |
-| RepairTQA (S1–S5, M1–M2) | Semi-structured multi-table reasoning |
-
 ## Technical Report
 
 For full details on the system design, formal problem definition, operator algebra, optimization algorithms, and experimental results, see [`techrep.pdf`](techrep.pdf).
