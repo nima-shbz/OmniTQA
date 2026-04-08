@@ -101,7 +101,7 @@ def LLM_NL2SQL(
     # Dependencies injected from notebook
     build_sqlite_from_sample=None,
     schema_md_from_sqlite=None,
-    build_messages=None,
+    build_nl2sql_messages=None,
     call_llm=None,
     extract_note=None,
     sanitize_sql=None,
@@ -170,11 +170,11 @@ def LLM_NL2SQL(
     if use_raw_table:
         # Show full table markdown in prompt
         table_context = markdown_table_from_sample(sample_copy)
-        messages = build_messages(table_context, question)
+        messages = build_nl2sql_messages(table_context, question)
     else:
         # Show schema only with minimal preview and total row count
         schema_md = schema_md_from_sqlite(conn, preview_rows=3, include_row_count=True)
-        messages = build_messages(schema_md, question)
+        messages = build_nl2sql_messages(schema_md, question)
 
     # Initialize token usage tracking
     token_usage = {
@@ -461,7 +461,7 @@ def VanillaLLM(
 
 
 # =============================================================================
-# APPROACH 3: Hybrid Plan and Execute - Helper Functions
+# APPROACH 3: OmniTQA - Helper Functions
 # =============================================================================
 
 
@@ -1787,7 +1787,7 @@ def _insert_json_rows(conn, table_name, rows):
 
 
 # =============================================================================
-# APPROACH 4: Hybrid Plan and Execute - Main Function
+# APPROACH 3: OmniTQA - Main Function
 # =============================================================================
 
 
@@ -1918,9 +1918,6 @@ def OmniTQA(
     if not candidate_plans:
         return [_create_result(error="No plans generated")]
 
-    # -------------------------------------------------------------------------
-    # 2) Execution Loop for Each Candidate Plan
-    # -------------------------------------------------------------------------
     all_plan_results = []
 
     for plan_idx, plan_data in enumerate(candidate_plans, start=1):

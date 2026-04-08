@@ -14,6 +14,13 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import litellm
 
+from .prompts import (
+    build_schema_pruning_messages,
+    build_correctness_check_prompt,
+    build_consensus_prompt,
+    build_judge_prompt,
+)
+
 
 # ---------------------------------------------------------------------------
 # Globals
@@ -280,41 +287,7 @@ def semantic_schema_md_from_sqlite(
     def llm_prune_columns(table, columns, col_types, sample_rows, user_question):
         if not columns:
             return []
-        col_descriptions = []
-        transposed_data = list(zip(*sample_rows)) if sample_rows else [[] for _ in columns]
-        for idx, col in enumerate(columns):
-            ctype = col_types.get(col, "UNKNOWN")
-            vals = transposed_data[idx] if idx < len(transposed_data) else []
-            val_str = ", ".join([str(v)[:50] for v in vals[:3] if v is not None])
-            col_descriptions.append(f"- {col} ({ctype}): [{val_str}]")
-        context_str = "\n".join(col_descriptions)
-
-        system_msg = """You are an expert in Text-to-SQL pipelines.
-Your specific task is "Schema Pruning": filtering a database schema to a subset of columns relevant to a natural language question.
-
-**Your Goal:** Maximize Recall. It is critical that you include ALL columns that might possibly be needed to answer the question, including columns for filtering, joining, grouping, or sorting.
-
-**The "High-Recall" Protocol:**
-1. If a column is a Primary Key or Foreign Key, KEEP IT.
-2. If a column name or its sample values semantically match terms in the question, KEEP IT.
-3. If the question implies a time frame (e.g., "recent", "trend", "when"), KEEP date/timestamp columns.
-4. If you are 50/50 split on whether a column is relevant, KEEP IT.
-5. Only exclude a column if you are certain it is noise.
-"""
-        user_msg = f"""
-Table: "{table}"
-User Question: "{user_question}"
-
-Available Columns (Name (Type): [Samples]):
-{context_str}
-
-Task: Return a JSON list of strings containing the columns relevant to the question according to the High-Recall Protocol.
-Output strictly valid JSON.
-"""
-        messages = [
-            {"role": "system", "content": system_msg},
-            {"role": "user", "content": user_msg},
-        ]
+        messages = build_schema_pruning_messages(table, columns, col_types, sample_rows, user_question)
         try:
             response = call_llm(messages, model, api_key)
             clean_json = re.sub(r"```json|```", "", response).strip()
@@ -560,34 +533,7 @@ def gpt_check_correctness(prediction_raw, ground_truth_raw, model, api_key=None)
     if str(prediction).strip() == str(ground_truth).strip():
         return "CORRECT"
 
-    prompt = f"""You are an expert evaluator for database query results. 
-Your task is to determine if a "Model Prediction" matches the "Ground Truth".
-
-[Rules for Comparison]
-1. Order Sensitivity: Treat the results as SETS. Row order does not matter unless the question explicitly asks for a ranking (e.g., "top 10").
-2. Formatting: Ignore differences in formatting (e.g., "1,000" vs "1000", "$50" vs "50", "2023-01-01" vs "Jan 1, 2023").
-3. Data Types: JSON objects, lists of tuples, and CSV strings should be compared based on content, not syntax.
-4. Conversational Filler: If the prediction contains extra text (e.g., "The answer is 50"), extract the value "50" and compare it.
-5. Column Names: Ignore column name differences (aliases) unless the user specifically asked for a specific column name.
-
-[Ground-truth Answer]
-{ground_truth}
-
-[Model Prediction]
-{prediction}
-
-----------------
-Think step-by-step:
-1. Analyze the content of both the Ground Truth and Prediction.
-2. Identify if there are differences in ordering, formatting, or wrapper text.
-3. Determine if they convey the exact same data/information.
-
-Output your final decision as a JSON object with two keys: 
-- "reasoning": A brief string explaining why they match or differ.
-- "verdict": "CORRECT" or "INCORRECT".
-"""
-
-    messages = [{"role": "user", "content": prompt}]
+    messages = build_correctness_check_prompt(prediction, ground_truth)
     try:
         response_text = call_llm(messages, model, api_key)
         clean_text = response_text.replace("```json", "").replace("```", "").strip()
@@ -605,27 +551,21 @@ Output your final decision as a JSON object with two keys:
         return f"ERROR: {e}"
 
 
-def get_llm_consensus(sample, predictions, model_name, api_key=None):
-    formatted_preds = "\n".join([f"{i+1}. {p}" for i, p in enumerate(predictions)])
-    prompt = f"""
-    You are an expert aggregator. I will provide you with a list of model-generated answers to a specific problem. 
-    Some answers might be phrased differently but mean the exact same thing.
-    
-    Problem: {sample.get('Question') or sample.get('question')}
-    
-    List of Predictions:
-    {formatted_preds}
-    
-    Task:
-    1. Group the predictions that represent the same semantic answer/conclusion.
-    2. Identify which group has the most members (the plurality).
-    3. If a group has empty or unclear answers, ignore those.
-    4. If there is a tie for the largest group, choose any one of them.
-    5. Return ONLY the final answer from that majority group. No explanation.
-    
-    Final Answer:"""
+def count_tokens(result_dict):
+    """Sum input + output tokens from a single plan result's trace."""
+    total = 0
+    for step in (result_dict.get("trace") or {}).get("per_step", []):
+        usage = step.get("token_usage")
+        if isinstance(usage, dict):
+            total += usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
+        elif isinstance(usage, (int, float)):
+            total += usage
+    return total
 
-    messages = [{"role": "user", "content": prompt}]
+
+def get_llm_consensus(sample, predictions, model_name, api_key=None):
+    question = sample.get('Question') or sample.get('question')
+    messages = build_consensus_prompt(question, predictions)
     consensus_answer = call_llm(messages, model=model_name, api_key=api_key)
     return consensus_answer.strip()
 
@@ -650,26 +590,8 @@ def get_llm_best_choice(sample, results_list, model_name, api_key=None):
         steps_str = "\n".join([f"- {s}" for s in steps]) if steps else "No plan steps provided."
         plans_text += f"--- PLAN {i} ---\nPLAN:\n{steps_str}\nFINAL PREDICTION: {pred}\n\n"
 
-    prompt = f"""
-    You are an expert judge evaluating different reasoning paths for the following question about a database.
-    Your task is to select the plan that demonstrates the most logical, accurate, and complete reasoning:
-    {question}
-
-    The data tables involved are as follows:
-    {tables_md}
-
-    Below are several candidate plans and their resulting predictions. 
-    Select the plan that follows the most logical, accurate, and complete reasoning path.
-
-    ### Candidate Plans:
-    {plans_text}
-
-    Task: Which Plan (index number) is the most likely to be correct? 
-    Respond ONLY with the integer index.
-    """
-
     try:
-        messages = [{"role": "user", "content": prompt}]
+        messages = build_judge_prompt(question, tables_md, plans_text)
         response = call_llm(messages, model=model_name, api_key=api_key)
         best_idx = int("".join(filter(str.isdigit, response)))
         return results_list[best_idx].get("prediction")

@@ -20,19 +20,7 @@ Most table question answering (TQA) and Text-to-SQL systems assume that all quer
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                      OmniTQA Pipeline                   │
-│                                                         │
-│  ┌──────────────┐  ┌──────────────┐  ┌───────────────┐  │
-│  │ Pre-process   │→│   Planner    │→│   Executor     │  │
-│  │              │  │              │  │               │  │
-│  │ • Clean      │  │ • Decompose  │  │ • Text-to-SQL │  │
-│  │ • Profile    │  │ • Optimize   │  │ • LLM Reasoner│  │
-│  │ • Data Preview│  │ • Diversify  │  │ • Consolidate │  │
-│  └──────────────┘  └──────────────┘  └───────────────┘  │
-└─────────────────────────────────────────────────────────┘
-```
+![OmniTQA Architecture](architecture.png)
 
 ## Getting Started
 
@@ -52,19 +40,13 @@ pip install -r requirements.txt
 
 ### Usage
 
-The main entry point is the Jupyter notebook [`develop/omnitqa.ipynb`](develop/omnitqa.ipynb), which demonstrates all three approaches implemented in [`develop/tableqa_methods.py`](develop/tableqa_methods.py):
+The main entry point is the Jupyter notebook [`omnitqa.ipynb`](omnitqa.ipynb), which demonstrates all three approaches implemented in [`src/methods.py`](src/methods.py):
 
 | Method | Description |
 |---|---|
-| **NL2SQL** | Converts the question to SQL via an LLM, then executes it on a SQLite database. |
-| **Direct-LLM** | Sends the full table as Markdown directly to the LLM for end-to-end QA. |
-| **OmniTQA** (`Hybrid_Plan_and_Execute`) | Plans a DAG of relational + semantic operators, optimizes it, and executes through the dual engine. |
-
-Set your API key before running:
-
-```bash
-export OPENAI_API_KEY="your-key-here"
-```
+| **NL2SQL** (Baseline) | Converts the question to SQL via an LLM, then executes it on a SQLite database. |
+| **Direct-LLM** (Baseline) | Sends the full table as Markdown directly to the LLM for end-to-end QA. |
+| **OmniTQA** | Plans a DAG of relational + semantic operators, optimizes it, and executes through the dual engine. |
 
 ## Evaluation Benchmarks
 

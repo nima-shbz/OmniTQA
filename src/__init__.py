@@ -1,5 +1,5 @@
 from .methods import LLM_NL2SQL, VanillaLLM, OmniTQA
-from .prompts import build_messages
+from .prompts import build_nl2sql_messages
 from .utils import (
     set_vertex_credentials,
     build_sqlite_from_sample,
@@ -14,6 +14,7 @@ from .utils import (
     sample_gt,
     normalize_text,
     gpt_check_correctness,
+    count_tokens,
     get_llm_consensus,
     get_llm_best_choice,
 )

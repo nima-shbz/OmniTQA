@@ -10,7 +10,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 
-def build_messages(schema: str, question: str) -> List[Dict[str, str]]:
+def build_nl2sql_messages(schema: str, question: str) -> List[Dict[str, str]]:
     system = (
         "You are an expert in analyzing tables with SQLite. "
         "Convert the user's question into a single SELECT statement. "
@@ -545,3 +545,126 @@ OUTPUT: JSON object with "rows" key. NO explanation.
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
+
+
+# ---------------------------------------------------------------------------
+# Schema-pruning prompt (used by semantic_schema_md_from_sqlite)
+# ---------------------------------------------------------------------------
+
+def build_schema_pruning_messages(table, columns, col_types, sample_rows, user_question):
+    """Build messages for LLM-based schema pruning (column selection)."""
+    col_descriptions = []
+    transposed_data = list(zip(*sample_rows)) if sample_rows else [[] for _ in columns]
+    for idx, col in enumerate(columns):
+        ctype = col_types.get(col, "UNKNOWN")
+        vals = transposed_data[idx] if idx < len(transposed_data) else []
+        val_str = ", ".join([str(v)[:50] for v in vals[:3] if v is not None])
+        col_descriptions.append(f"- {col} ({ctype}): [{val_str}]")
+    context_str = "\n".join(col_descriptions)
+
+    system_msg = """You are an expert in Text-to-SQL pipelines.
+Your specific task is "Schema Pruning": filtering a database schema to a subset of columns relevant to a natural language question.
+
+**Your Goal:** Maximize Recall. It is critical that you include ALL columns that might possibly be needed to answer the question, including columns for filtering, joining, grouping, or sorting.
+
+**The "High-Recall" Protocol:**
+1. If a column is a Primary Key or Foreign Key, KEEP IT.
+2. If a column name or its sample values semantically match terms in the question, KEEP IT.
+3. If the question implies a time frame (e.g., "recent", "trend", "when"), KEEP date/timestamp columns.
+4. If you are 50/50 split on whether a column is relevant, KEEP IT.
+5. Only exclude a column if you are certain it is noise.
+"""
+    user_msg = f"""
+Table: "{table}"
+User Question: "{user_question}"
+
+Available Columns (Name (Type): [Samples]):
+{context_str}
+
+Task: Return a JSON list of strings containing the columns relevant to the question according to the High-Recall Protocol.
+Output strictly valid JSON.
+"""
+    return [
+        {"role": "system", "content": system_msg},
+        {"role": "user", "content": user_msg},
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Evaluation prompts
+# ---------------------------------------------------------------------------
+
+def build_correctness_check_prompt(prediction, ground_truth):
+    """Build prompt for checking if a prediction matches the ground truth."""
+    prompt = f"""You are an expert evaluator for database query results. 
+Your task is to determine if a "Model Prediction" matches the "Ground Truth".
+
+[Rules for Comparison]
+1. Order Sensitivity: Treat the results as SETS. Row order does not matter unless the question explicitly asks for a ranking (e.g., "top 10").
+2. Formatting: Ignore differences in formatting (e.g., "1,000" vs "1000", "$50" vs "50", "2023-01-01" vs "Jan 1, 2023").
+3. Data Types: JSON objects, lists of tuples, and CSV strings should be compared based on content, not syntax.
+4. Conversational Filler: If the prediction contains extra text (e.g., "The answer is 50"), extract the value "50" and compare it.
+5. Column Names: Ignore column name differences (aliases) unless the user specifically asked for a specific column name.
+
+[Ground-truth Answer]
+{ground_truth}
+
+[Model Prediction]
+{prediction}
+
+----------------
+Think step-by-step:
+1. Analyze the content of both the Ground Truth and Prediction.
+2. Identify if there are differences in ordering, formatting, or wrapper text.
+3. Determine if they convey the exact same data/information.
+
+Output your final decision as a JSON object with two keys: 
+- "reasoning": A brief string explaining why they match or differ.
+- "verdict": "CORRECT" or "INCORRECT".
+"""
+    return [{"role": "user", "content": prompt}]
+
+
+def build_consensus_prompt(question, predictions):
+    """Build prompt for LLM-based majority-vote consensus."""
+    formatted_preds = "\n".join([f"{i+1}. {p}" for i, p in enumerate(predictions)])
+    prompt = f"""
+    You are an expert aggregator. I will provide you with a list of model-generated answers to a specific problem. 
+    Some answers might be phrased differently but mean the exact same thing.
+    
+    Problem: {question}
+    
+    List of Predictions:
+    {formatted_preds}
+    
+    Task:
+    1. Group the predictions that represent the same semantic answer/conclusion.
+    2. Identify which group has the most members (the plurality).
+    3. If a group has empty or unclear answers, ignore those.
+    4. If there is a tie for the largest group, choose any one of them.
+    5. Return ONLY the final answer from that majority group. No explanation.
+    
+    Final Answer:"""
+    return [{"role": "user", "content": prompt}]
+
+
+def build_judge_prompt(question, tables_md, plans_text):
+    """Build prompt for LLM-as-a-judge plan selection."""
+    prompt = f"""
+    You are an expert judge evaluating different reasoning paths for the following question about a database.
+    Your task is to select the plan that demonstrates the most logical, accurate, and complete reasoning:
+    {question}
+
+    The data tables involved are as follows:
+    {tables_md}
+
+    Below are several candidate plans and their resulting predictions. 
+    Select the plan that follows the most logical, accurate, and complete reasoning path.
+
+    ### Candidate Plans:
+    {plans_text}
+
+    Task: Which Plan (index number) is the most likely to be correct? 
+    Respond ONLY with the integer index.
+    """
+    return [{"role": "user", "content": prompt}]
