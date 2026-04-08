@@ -77,7 +77,7 @@ OmniTQA is evaluated on a diverse suite of structured and semi-structured TQA be
 | [FeTaQA](https://github.com/Yale-LILY/FeTaQA) | Free-form answer generation |
 | [HybridQA](https://github.com/wenhuchen/HybridQA) | Table + text hybrid QA |
 | [TAT-QA](https://github.com/NExTplusplus/TAT-QA) | Financial numerical reasoning |
-| RepairTQA (S1–S5, M1–M2) | Semi-structured multi-table reasoning |
+| [RepairTQA](https://openreview.net/forum?id=QTgx2ThiAb) (S1–S5, M1–M2) | Semi-structured multi-table reasoning |
 
 ## Technical Report
 
