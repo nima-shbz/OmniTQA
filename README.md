@@ -70,14 +70,14 @@ export OPENAI_API_KEY="your-key-here"
 
 OmniTQA is evaluated on a diverse suite of structured and semi-structured TQA benchmarks:
 
-| Benchmark | Type |
-|---|---|
-| [WikiSQL](https://github.com/salesforce/WikiSQL) | Single-table, simple lookup |
-| [WikiTableQuestions](https://github.com/ppasupat/WikiTableQuestions) | Single-table, compositional |
-| [FeTaQA](https://github.com/Yale-LILY/FeTaQA) | Free-form answer generation |
-| [HybridQA](https://github.com/wenhuchen/HybridQA) | Table + text hybrid QA |
-| [TAT-QA](https://github.com/NExTplusplus/TAT-QA) | Financial numerical reasoning |
-| [RepairTQA](https://openreview.net/forum?id=QTgx2ThiAb) (S1–S5, M1–M2) | Semi-structured multi-table reasoning |
+| Benchmark | License | Copyright Holder |
+|---|---|---|
+| [WikiSQL](https://github.com/salesforce/WikiSQL) | BSD-3-Clause | Salesforce |
+| [WikiTableQuestions](https://github.com/ppasupat/WikiTableQuestions) | CC BY-SA 4.0 | Panupong Pasupat, Stanford NLP |
+| [FeTaQA](https://github.com/Yale-LILY/FeTaQA) | CC BY-SA 4.0 | Yale LILY Lab |
+| [HybridQA](https://github.com/wenhuchen/HybridQA) | MIT | Wenhu Chen |
+| [TAT-QA](https://github.com/NExTplusplus/TAT-QA) | CC BY 4.0 | NExT++, NUS |
+| [RepairTQA](https://openreview.net/forum?id=QTgx2ThiAb) (S1–S5, M1–M2) | CC BY 4.0 | Megagon Labs |
 
 ## Technical Report
 
@@ -89,14 +89,11 @@ For full details on the system design, formal problem definition, operator algeb
 @article{shahbazi2026omnitqa,
   title={OmniTQA: A Cost-Aware System for Hybrid Query Processing over Semi-Structured Data},
   author={Shahbazi, Nima and Maekawa, Seiji and Bhutani, Nikita and Hruschka, Estevam},
-  journal={arXiv preprint arXiv:2604.02444},
+  journal={arXiv},
+  url={https://arxiv.org/pdf/2604.02444},
   year={2026}
 }
 ```
-
-## License
-
-This work is licensed under [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/).
 
 ## Disclosure
 
