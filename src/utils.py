@@ -12,12 +12,11 @@ import sqlite3
 import logging
 import time
 import numpy as np
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import litellm
 import networkx as nx
-
-logger = logging.getLogger(__name__)
 
 from .prompts import (
     build_schema_pruning_messages,
@@ -25,6 +24,64 @@ from .prompts import (
     build_consensus_prompt,
     build_judge_prompt,
 )
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Execution result tracking
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ExecutionResult:
+    """Tracks result of batched execution operations."""
+
+    success: bool
+    row_count: int = 0
+    columns: List[str] = None
+    errors: List[str] = None
+    execution_time: float = 0.0
+    batches_processed: int = 0
+    warnings: List[str] = None
+    token_usage: Dict[str, int] = None
+
+    def __post_init__(self):
+        if self.errors is None:
+            self.errors = []
+        if self.warnings is None:
+            self.warnings = []
+        if self.columns is None:
+            self.columns = []
+        if self.token_usage is None:
+            self.token_usage = {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "reasoning_tokens": 0,
+            }
+
+    def add_error(self, error: str):
+        """Log an error."""
+        self.errors.append(error)
+        logger.error(f"Execution error: {error}")
+
+    def add_warning(self, warning: str):
+        """Log a warning."""
+        self.warnings.append(warning)
+        logger.warning(f"Execution warning: {warning}")
+
+    def __str__(self):
+        status = "✅ SUCCESS" if self.success else "❌ FAILED"
+        usage_str = ""
+        if self.token_usage:
+            total = sum(self.token_usage.values())
+            usage_str = f" | Tokens: {total} (In: {self.token_usage.get('input_tokens', 0)}, Out: {self.token_usage.get('output_tokens', 0)})"
+
+        return (
+            f"{status} | Rows: {self.row_count} | Batches: {self.batches_processed} | "
+            f"Time: {self.execution_time:.2f}s | Errors: {len(self.errors)} | Warnings: {len(self.warnings)}"
+            f"{usage_str}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -43,6 +100,7 @@ def set_vertex_credentials(credentials_json: str):
 # ---------------------------------------------------------------------------
 # Type inference
 # ---------------------------------------------------------------------------
+
 
 def detect_type(value):
     if value is None:
@@ -88,6 +146,7 @@ def choose_sql_type(values: List[Any]) -> str:
 # SQL helpers
 # ---------------------------------------------------------------------------
 
+
 def sanitize_sql(sql: str) -> str:
     fence = re.findall(r"```sql(.*?)```", sql, flags=re.S | re.I)
     if fence:
@@ -112,8 +171,11 @@ def extract_note(sql: str) -> Tuple[str, Optional[str]]:
 # Sample accessors
 # ---------------------------------------------------------------------------
 
+
 def sample_id(sample: Dict[str, Any]) -> Any:
-    return sample.get("id") or sample.get("ID") or sample.get("question_id") or "unknown"
+    return (
+        sample.get("id") or sample.get("ID") or sample.get("question_id") or "unknown"
+    )
 
 
 def sample_gt(sample: Dict[str, Any]) -> Any:
@@ -123,6 +185,7 @@ def sample_gt(sample: Dict[str, Any]) -> Any:
 # ---------------------------------------------------------------------------
 # Database construction
 # ---------------------------------------------------------------------------
+
 
 def _qident(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
@@ -134,7 +197,9 @@ def build_sqlite_from_sample(sample: Dict[str, Any]) -> sqlite3.Connection:
         if os.path.exists(db_path):
             return sqlite3.connect(db_path)
         else:
-            print(f"[WARN] BIRD database not found: {db_path}, falling back to memory")
+            logger.warning(
+                "BIRD database not found: %s, falling back to memory", db_path
+            )
 
     conn = sqlite3.connect(":memory:")
     cur = conn.cursor()
@@ -161,8 +226,11 @@ def build_sqlite_from_sample(sample: Dict[str, Any]) -> sqlite3.Connection:
         try:
             cur.execute(f'CREATE TABLE "{tname}" ({col_defs});')
         except sqlite3.OperationalError as e:
-            if any(x in str(e).lower() for x in ["duplicate column name", "no such column", "syntax error"]):
-                print(f"[WARN] Skipping table {tname}: {e}")
+            if any(
+                x in str(e).lower()
+                for x in ["duplicate column name", "no such column", "syntax error"]
+            ):
+                logger.warning("Skipping table %s: %s", tname, e)
                 continue
             else:
                 raise
@@ -178,6 +246,7 @@ def build_sqlite_from_sample(sample: Dict[str, Any]) -> sqlite3.Connection:
 # ---------------------------------------------------------------------------
 # Schema formatting
 # ---------------------------------------------------------------------------
+
 
 def schema_md_from_sqlite(
     conn: sqlite3.Connection, preview_rows: int = 3, include_row_count: bool = False
@@ -207,7 +276,9 @@ def schema_md_from_sqlite(
         row_count_info = ""
         if include_row_count:
             try:
-                count_result = cur.execute(f"SELECT COUNT(*) FROM {_qident(tname)};").fetchone()
+                count_result = cur.execute(
+                    f"SELECT COUNT(*) FROM {_qident(tname)};"
+                ).fetchone()
                 total_rows = count_result[0] if count_result else 0
                 row_count_info = f" (Total rows: {total_rows})"
             except Exception as e:
@@ -215,12 +286,16 @@ def schema_md_from_sqlite(
 
         try:
             lim = int(preview_rows)
-            rows = cur.execute(f"SELECT * FROM {_qident(tname)} LIMIT {lim};").fetchall()
+            rows = cur.execute(
+                f"SELECT * FROM {_qident(tname)} LIMIT {lim};"
+            ).fetchall()
         except Exception as e:
             parts.append(
                 f"Table {tname}{row_count_info}\n| "
-                + " | ".join(header) + " |\n| "
-                + " | ".join(["---"] * len(header)) + " |\n"
+                + " | ".join(header)
+                + " |\n| "
+                + " | ".join(["---"] * len(header))
+                + " |\n"
                 f"_(preview failed: {e})_"
             )
             continue
@@ -228,7 +303,9 @@ def schema_md_from_sqlite(
         col_line = " | ".join(header)
         sep_line = " | ".join(["---"] * len(header))
         body = "\n".join("| " + " | ".join(str(v) for v in r) + " |" for r in rows)
-        parts.append(f"Table {tname}{row_count_info}\n| {col_line} |\n| {sep_line} |\n{body}")
+        parts.append(
+            f"Table {tname}{row_count_info}\n| {col_line} |\n| {sep_line} |\n{body}"
+        )
 
     return "\n".join(parts) if parts else "_(No tables)_"
 
@@ -247,13 +324,16 @@ def semantic_schema_md_from_sqlite(
         global _CACHED_EMBEDDER
         if _CACHED_EMBEDDER is not None:
             return _CACHED_EMBEDDER
-        print("Loading local embedding model...")
+        logger.info("Loading local embedding model...")
         try:
             from sentence_transformers import SentenceTransformer
             import torch
+
             device = "mps" if torch.backends.mps.is_available() else "cpu"
             st_model = SentenceTransformer("all-MiniLM-L6-v2", device=device)
-            _CACHED_EMBEDDER = lambda texts: st_model.encode(texts, device=device, batch_size=32, show_progress_bar=False)
+            _CACHED_EMBEDDER = lambda texts: st_model.encode(
+                texts, device=device, batch_size=32, show_progress_bar=False
+            )
             return _CACHED_EMBEDDER
         except ImportError:
             raise ImportError("Please run: pip install sentence-transformers torch")
@@ -265,7 +345,9 @@ def semantic_schema_md_from_sqlite(
     def get_statistically_valid_columns(cursor, table, all_cols):
         valid_cols = []
         try:
-            total_rows = cursor.execute(f"SELECT COUNT(*) FROM {_qident(table)}").fetchone()[0]
+            total_rows = cursor.execute(
+                f"SELECT COUNT(*) FROM {_qident(table)}"
+            ).fetchone()[0]
             if total_rows == 0:
                 return all_cols
             for col in all_cols:
@@ -282,7 +364,10 @@ def semantic_schema_md_from_sqlite(
 
     def is_junk_column(col_name, sample_val):
         col_lower = col_name.lower()
-        if any(x in col_lower for x in ["password", "secret", "token", "signature", "hash", "md5", "salt"]):
+        if any(
+            x in col_lower
+            for x in ["password", "secret", "token", "signature", "hash", "md5", "salt"]
+        ):
             return True
         if isinstance(sample_val, str):
             if len(sample_val) > 200 and " " not in sample_val:
@@ -292,7 +377,9 @@ def semantic_schema_md_from_sqlite(
     def llm_prune_columns(table, columns, col_types, sample_rows, user_question):
         if not columns:
             return []
-        messages = build_schema_pruning_messages(table, columns, col_types, sample_rows, user_question)
+        messages = build_schema_pruning_messages(
+            table, columns, col_types, sample_rows, user_question
+        )
         try:
             response = call_llm(messages, model, api_key)
             clean_json = re.sub(r"```json|```", "", response).strip()
@@ -300,7 +387,7 @@ def semantic_schema_md_from_sqlite(
             valid_set = set(columns)
             return [c for c in kept_cols if c in valid_set]
         except Exception as e:
-            print(f"LLM Pruning failed for {table}: {e}")
+            logger.warning("LLM Pruning failed for %s: %s", table, e)
             return columns
 
     embed_fn = get_embedder()
@@ -334,14 +421,20 @@ def semantic_schema_md_from_sqlite(
         sample_row = cur.execute(f"SELECT * FROM {_qident(tname)} LIMIT 1").fetchone()
         row_dict = dict(zip(all_cols, sample_row)) if sample_row else {}
 
-        junk_free_cols = [col for col in stat_valid_cols if not is_junk_column(col, row_dict.get(col))]
+        junk_free_cols = [
+            col for col in stat_valid_cols if not is_junk_column(col, row_dict.get(col))
+        ]
 
         preview_rows = []
         if junk_free_cols:
             col_selector = ", ".join([_qident(c) for c in junk_free_cols])
-            preview_rows = cur.execute(f"SELECT {col_selector} FROM {_qident(tname)} LIMIT 3").fetchall()
+            preview_rows = cur.execute(
+                f"SELECT {col_selector} FROM {_qident(tname)} LIMIT 3"
+            ).fetchall()
 
-        final_cols = llm_prune_columns(tname, junk_free_cols, col_types, preview_rows, question)
+        final_cols = llm_prune_columns(
+            tname, junk_free_cols, col_types, preview_rows, question
+        )
         if not final_cols:
             final_cols = junk_free_cols
 
@@ -351,11 +444,19 @@ def semantic_schema_md_from_sqlite(
 
         if n_semantic > 0:
             try:
-                pool = cur.execute(f"SELECT {col_selector} FROM {_qident(tname)}").fetchall()
+                pool = cur.execute(
+                    f"SELECT {col_selector} FROM {_qident(tname)}"
+                ).fetchall()
                 if pool:
-                    texts = [" ".join([f"{k}:{v}" for k, v in zip(final_cols, r) if v]) for r in pool]
+                    texts = [
+                        " ".join([f"{k}:{v}" for k, v in zip(final_cols, r) if v])
+                        for r in pool
+                    ]
                     vectors = embed_fn(texts)
-                    scored = [(cosine_similarity(q_vector, vec), row) for vec, row in zip(vectors, pool)]
+                    scored = [
+                        (cosine_similarity(q_vector, vec), row)
+                        for vec, row in zip(vectors, pool)
+                    ]
                     scored.sort(key=lambda x: x[0], reverse=True)
                     for _, row in scored[:n_semantic]:
                         final_rows.append(row)
@@ -365,7 +466,9 @@ def semantic_schema_md_from_sqlite(
 
         if n_random > 0:
             try:
-                rnd = cur.execute(f"SELECT {col_selector} FROM {_qident(tname)} ORDER BY RANDOM() LIMIT {n_random}").fetchall()
+                rnd = cur.execute(
+                    f"SELECT {col_selector} FROM {_qident(tname)} ORDER BY RANDOM() LIMIT {n_random}"
+                ).fetchall()
                 for row in rnd:
                     if row not in seen_rows:
                         final_rows.append(row)
@@ -376,7 +479,10 @@ def semantic_schema_md_from_sqlite(
         col_line = " | ".join(final_cols)
         sep_line = " | ".join(["---"] * len(final_cols))
         if final_rows:
-            body = "\n".join("| " + " | ".join(str(v).replace("\n", " ")[:100] for v in r) + " |" for r in final_rows)
+            body = "\n".join(
+                "| " + " | ".join(str(v).replace("\n", " ")[:100] for v in r) + " |"
+                for r in final_rows
+            )
         else:
             body = "_(No data samples)_"
         parts.append(f"### Table `{tname}`\n| {col_line} |\n| {sep_line} |\n{body}")
@@ -387,6 +493,7 @@ def semantic_schema_md_from_sqlite(
 # ---------------------------------------------------------------------------
 # Table formatting
 # ---------------------------------------------------------------------------
+
 
 def markdown_table_from_sample(sample: Dict[str, Any]) -> str:
     rt = sample.get("raw_table") or sample.get("raw_tables")
@@ -404,7 +511,11 @@ def markdown_table_from_sample(sample: Dict[str, Any]) -> str:
         if cols and isinstance(cols[0], list):
             header_lines = []
             for header_row in cols:
-                line = "| " + " | ".join(str(c) if c != "" else " " for c in header_row) + " |"
+                line = (
+                    "| "
+                    + " | ".join(str(c) if c != "" else " " for c in header_row)
+                    + " |"
+                )
                 header_lines.append(line)
             num_cols = len(cols[0])
         else:
@@ -414,7 +525,9 @@ def markdown_table_from_sample(sample: Dict[str, Any]) -> str:
         sep_line = "| " + " | ".join(["---"] * num_cols) + " |"
         body_lines = ["| " + " | ".join(str(v) for v in r) + " |" for r in rows]
 
-        table_md = "\n".join([f"Table {tname}"] + header_lines + [sep_line] + body_lines)
+        table_md = "\n".join(
+            [f"Table {tname}"] + header_lines + [sep_line] + body_lines
+        )
         parts.append(table_md)
 
     return "\n\n".join(parts) if parts else "_(No tables)_"
@@ -423,7 +536,11 @@ def markdown_table_from_sample(sample: Dict[str, Any]) -> str:
 def _format_tables_markdown(cols_list, rows_list, table_names=None):
     parts = []
     for idx, (cols, rows) in enumerate(zip(cols_list, rows_list)):
-        tname = table_names[idx] if table_names and idx < len(table_names) else f"Table_{idx}"
+        tname = (
+            table_names[idx]
+            if table_names and idx < len(table_names)
+            else f"Table_{idx}"
+        )
         parts.append(_markdown_table_text(cols, rows, table_name=tname))
     return "\n\n".join(parts)
 
@@ -442,9 +559,23 @@ def _markdown_table_text(cols, rows, table_name=None):
     return title + "\n".join([header_line, sep_line] + body_lines)
 
 
+# Model-specific overrides passed to litellm.  Users can modify this dict
+# to add settings for new models without touching the source code.
+MODEL_OVERRIDES: Dict[str, Dict[str, Any]] = {
+    "vertex_ai/gemini-3": {"vertex_location": "global"},
+    "gpt-5.4": {"reasoning_effort": "low", "verbosity": "high"},
+    "vertex_ai/gemini-3.1-pro-preview": {
+        "vertex_location": "global",
+        "reasoning_effort": "low",
+        "verbosity": "high",
+    },
+}
+
+
 # ---------------------------------------------------------------------------
 # LLM API
 # ---------------------------------------------------------------------------
+
 
 def call_llm(
     messages: List[Dict[str, str]],
@@ -467,14 +598,11 @@ def call_llm(
         kwargs["function_call"] = function_call
     if _VERTEX_CREDENTIALS_JSON:
         kwargs["vertex_credentials"] = _VERTEX_CREDENTIALS_JSON
-    if model.startswith("vertex_ai/gemini-3"):
-        kwargs["vertex_location"] = "global"
-    if model.startswith("gpt-5.4"):
-        kwargs["reasoning_effort"] = "low"
-        kwargs["verbosity"] = "high"
-    if model.startswith("vertex_ai/gemini-3.1-pro-preview"):
-        kwargs["reasoning_effort"] = "low"
-        kwargs["verbosity"] = "high"
+
+    # Apply model-specific overrides (prefix match)
+    for prefix, overrides in MODEL_OVERRIDES.items():
+        if model.startswith(prefix):
+            kwargs.update(overrides)
 
     response = litellm.completion(**kwargs)
     msg = response.choices[0].message
@@ -487,8 +615,13 @@ def call_llm(
     if return_usage:
         usage = response.usage
         reasoning_tokens = 0
-        if hasattr(usage, "completion_tokens_details") and usage.completion_tokens_details:
-            reasoning_tokens = getattr(usage.completion_tokens_details, "reasoning_tokens", 0)
+        if (
+            hasattr(usage, "completion_tokens_details")
+            and usage.completion_tokens_details
+        ):
+            reasoning_tokens = getattr(
+                usage.completion_tokens_details, "reasoning_tokens", 0
+            )
 
         usage_stats = {
             "input_tokens": usage.prompt_tokens,
@@ -518,12 +651,15 @@ def refine_with_error(
         {"role": "assistant", "content": failed_sql},
         {"role": "user", "content": refine_msg},
     ]
-    return call_llm(new_messages, model=model, api_key=api_key, return_usage=return_usage)
+    return call_llm(
+        new_messages, model=model, api_key=api_key, return_usage=return_usage
+    )
 
 
 # ---------------------------------------------------------------------------
 # Evaluation helpers
 # ---------------------------------------------------------------------------
+
 
 def normalize_text(x):
     if isinstance(x, list):
@@ -569,7 +705,7 @@ def count_tokens(result_dict):
 
 
 def get_llm_consensus(sample, predictions, model_name, api_key=None):
-    question = sample.get('Question') or sample.get('question')
+    question = sample.get("Question") or sample.get("question")
     messages = build_consensus_prompt(question, predictions)
     consensus_answer = call_llm(messages, model=model_name, api_key=api_key)
     return consensus_answer.strip()
@@ -592,8 +728,12 @@ def get_llm_best_choice(sample, results_list, model_name, api_key=None):
     for i, res in enumerate(results_list):
         pred = res.get("prediction", "No prediction")
         steps = res.get("plan_steps", [])
-        steps_str = "\n".join([f"- {s}" for s in steps]) if steps else "No plan steps provided."
-        plans_text += f"--- PLAN {i} ---\nPLAN:\n{steps_str}\nFINAL PREDICTION: {pred}\n\n"
+        steps_str = (
+            "\n".join([f"- {s}" for s in steps]) if steps else "No plan steps provided."
+        )
+        plans_text += (
+            f"--- PLAN {i} ---\nPLAN:\n{steps_str}\nFINAL PREDICTION: {pred}\n\n"
+        )
 
     try:
         messages = build_judge_prompt(question, tables_md, plans_text)
@@ -601,13 +741,14 @@ def get_llm_best_choice(sample, results_list, model_name, api_key=None):
         best_idx = int("".join(filter(str.isdigit, response)))
         return results_list[best_idx].get("prediction")
     except Exception as e:
-        print(f"  Judge failed, defaulting to first candidate. Error: {e}")
+        logger.warning("Judge failed, defaulting to first candidate. Error: %s", e)
         return results_list[0].get("prediction") if results_list else None
 
 
 # ---------------------------------------------------------------------------
 # Helpers moved from methods.py
 # ---------------------------------------------------------------------------
+
 
 def extract_answer_from_json(text: str) -> Tuple[Any, Optional[str]]:
     """
@@ -735,9 +876,8 @@ def get_topological_order(steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         # Add edges: Parent -> Child (Parent must execute before Child)
         for parent_id in step["parent"]:
             if parent_id not in [s["id"] for s in steps]:
-                # Optional: Handle hallucinated parent IDs
-                print(
-                    f"Warning: Step {step['id']} references missing parent {parent_id}"
+                logger.warning(
+                    "Step %s references missing parent %s", step["id"], parent_id
                 )
                 continue
             G.add_edge(parent_id, step["id"])
@@ -1137,5 +1277,3 @@ def _insert_json_rows(conn, table_name, rows):
     except Exception as e:
         logger.error(f"Error inserting {len(rows)} rows into '{table_name}': {str(e)}")
         raise
-
-

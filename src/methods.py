@@ -7,13 +7,13 @@ TableQA Methods: Three approaches for table question answering
 Each method uses shared utilities from src.utils and prompts from src.prompts.
 """
 
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List
+import os
 import json
 import sqlite3
 import logging
 import time
 from copy import deepcopy
-from dataclasses import dataclass
 
 from .prompts import (
     build_vanilla_prompt,
@@ -23,6 +23,7 @@ from .prompts import (
     build_join_prompt,
 )
 from .utils import (
+    ExecutionResult,
     extract_answer_from_json,
     _preview_table,
     _resolve_initial_table_name,
@@ -38,64 +39,21 @@ from .utils import (
     _create_table_from_json_schema,
     _insert_json_rows,
 )
+from .utils import (
+    build_sqlite_from_sample as _default_build_sqlite_from_sample,
+    schema_md_from_sqlite as _default_schema_md_from_sqlite,
+    markdown_table_from_sample as _default_markdown_table_from_sample,
+    call_llm as _default_call_llm,
+    extract_note as _default_extract_note,
+    sanitize_sql as _default_sanitize_sql,
+    refine_with_error as _default_refine_with_error,
+    sample_id as _default_sample_id,
+    sample_gt as _default_sample_gt,
+)
+from .prompts import build_nl2sql_messages as _default_build_nl2sql_messages
 
 # Configure logging for batch operations
 logger = logging.getLogger(__name__)
-
-# =============================================================================
-# EXECUTION RESULT TRACKING
-# =============================================================================
-
-
-@dataclass
-class ExecutionResult:
-    """Tracks result of batched execution operations."""
-
-    success: bool
-    row_count: int = 0
-    columns: List[str] = None
-    errors: List[str] = None
-    execution_time: float = 0.0
-    batches_processed: int = 0
-    warnings: List[str] = None
-    token_usage: Dict[str, int] = None
-
-    def __post_init__(self):
-        if self.errors is None:
-            self.errors = []
-        if self.warnings is None:
-            self.warnings = []
-        if self.columns is None:
-            self.columns = []
-        if self.token_usage is None:
-            self.token_usage = {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "reasoning_tokens": 0,
-            }
-
-    def add_error(self, error: str):
-        """Log an error."""
-        self.errors.append(error)
-        logger.error(f"Execution error: {error}")
-
-    def add_warning(self, warning: str):
-        """Log a warning."""
-        self.warnings.append(warning)
-        logger.warning(f"Execution warning: {warning}")
-
-    def __str__(self):
-        status = "✅ SUCCESS" if self.success else "❌ FAILED"
-        usage_str = ""
-        if self.token_usage:
-            total = sum(self.token_usage.values())
-            usage_str = f" | Tokens: {total} (In: {self.token_usage.get('input_tokens', 0)}, Out: {self.token_usage.get('output_tokens', 0)})"
-
-        return (
-            f"{status} | Rows: {self.row_count} | Batches: {self.batches_processed} | "
-            f"Time: {self.execution_time:.2f}s | Errors: {len(self.errors)} | Warnings: {len(self.warnings)}"
-            f"{usage_str}"
-        )
 
 
 # =============================================================================
@@ -138,6 +96,18 @@ def LLM_NL2SQL(
     Returns:
         Dict with prediction, SQL, error info, etc.
     """
+    # Resolve dependency defaults
+    build_sqlite_from_sample = build_sqlite_from_sample or _default_build_sqlite_from_sample
+    schema_md_from_sqlite = schema_md_from_sqlite or _default_schema_md_from_sqlite
+    build_nl2sql_messages = build_nl2sql_messages or _default_build_nl2sql_messages
+    call_llm = call_llm or _default_call_llm
+    extract_note = extract_note or _default_extract_note
+    sanitize_sql = sanitize_sql or _default_sanitize_sql
+    refine_with_error = refine_with_error or _default_refine_with_error
+    sample_id = sample_id or _default_sample_id
+    sample_gt = sample_gt or _default_sample_gt
+    markdown_table_from_sample = markdown_table_from_sample or _default_markdown_table_from_sample
+
     # Initialize token usage tracking
     token_usage = {
         "input_tokens": 0,
@@ -186,17 +156,6 @@ def LLM_NL2SQL(
         # Show schema only with minimal preview and total row count
         schema_md = schema_md_from_sqlite(conn, preview_rows=3, include_row_count=True)
         messages = build_nl2sql_messages(schema_md, question)
-
-    # Initialize token usage tracking
-    token_usage = {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "reasoning_tokens": 0,
-    }
-
-    for msg in messages:
-        print(msg["content"])
-        print("=====================")
 
     # Call LLM with token usage tracking
     llm_text, usage = call_llm(
@@ -338,6 +297,11 @@ def VanillaLLM(
     Returns:
         Dict with prediction, error info, etc.
     """
+    # Resolve dependency defaults
+    call_llm = call_llm or _default_call_llm
+    sample_id = sample_id or _default_sample_id
+    sample_gt = sample_gt or _default_sample_gt
+
     # Initialize token usage tracking
     token_usage = {
         "input_tokens": 0,
@@ -384,9 +348,6 @@ def VanillaLLM(
 
     # Build vanilla prompt with markdown tables (full data)
     prompt = build_vanilla_prompt(cols_list, rows_list, question, table_names)
-
-    # show a prompt
-    print(prompt)
 
     # Build messages for call_llm
     messages = [{"role": "user", "content": prompt}]
@@ -1166,9 +1127,7 @@ def _batch_aggregate_recursive(
             for i in range(0, len(items), effective_batch_size):
                 try:
                     chunk = items[i : i + effective_batch_size]
-                    prompt = build_batch_prompt(
-                        instruction, chunk, "AGGREGATE_PARTIAL"
-                    )
+                    prompt = build_batch_prompt(instruction, chunk, "AGGREGATE_PARTIAL")
 
                     # Call LLM with return_usage=True
                     resp, usage = call_llm(
@@ -1275,15 +1234,22 @@ def OmniTQA(
     - Executes EVERY generated plan sequentially (isolating DB state for each).
     - Returns a list of result dictionaries (one per plan).
     """
+    # Resolve dependency defaults
+    build_sqlite_from_sample = build_sqlite_from_sample or _default_build_sqlite_from_sample
+    schema_md_from_sqlite = schema_md_from_sqlite or _default_schema_md_from_sqlite
+    call_llm = call_llm or _default_call_llm
+    sanitize_sql = sanitize_sql or _default_sanitize_sql
+    refine_with_error = refine_with_error or _default_refine_with_error
+    sample_id = sample_id or _default_sample_id
+    sample_gt = sample_gt or _default_sample_gt
+    markdown_table_from_sample = markdown_table_from_sample or _default_markdown_table_from_sample
+
     api_key = api_key or os.getenv("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY_BETA")
     question = sample.get("Question") or sample.get("question") or ""
 
     if verbose:
-        print("\n" + "=" * 80)
-        print("🔍 OmniTQA VERBOSE MODE (Multi-Plan)")
-        print("=" * 80)
-        print(f"Question: {question}")
-        print("-" * 80)
+        logger.info("OmniTQA VERBOSE MODE (Multi-Plan)")
+        logger.info("Question: %s", question)
 
     # Helper to construct error/result objects uniformly
     def _create_result(
@@ -1343,8 +1309,7 @@ def OmniTQA(
 
     # 1) NL Atomic Planner (Generate up to k plans)
     if verbose:
-        print("\n📋 STEP 1: NL Atomic Planning (Generating Alternatives)")
-        print("-" * 80)
+        logger.info("STEP 1: NL Atomic Planning (Generating Alternatives)")
 
     # Pass k=max_plans to the updated prompt function
     max_plans = 6  # Example value for k, can be adjusted
@@ -1358,7 +1323,7 @@ def OmniTQA(
 
     try:
         if verbose:
-            print(f"🤖 Calling LLM for planning (k={max_plans})...")
+            logger.info("Calling LLM for planning (k=%d)...", max_plans)
 
         planner_raw = call_llm(planner_messages, model=model, api_key=api_key)
 
@@ -1366,13 +1331,12 @@ def OmniTQA(
         candidate_plans = _extract_decomposition_graph(planner_raw)
 
         if verbose:
-            print("base_schema_md:")
-            print(base_schema_md)
-            print(f"✅ Planner generated {len(candidate_plans)} candidate plans.")
+            logger.debug("base_schema_md: %s", base_schema_md)
+            logger.info("Planner generated %d candidate plans.", len(candidate_plans))
 
     except Exception as e:
         if verbose:
-            print(f"❌ Planner failed: {e}")
+            logger.error("Planner failed: %s", e)
         return [_create_result(error=f"Planner failed: {e}")]
 
     if not candidate_plans:
@@ -1382,11 +1346,12 @@ def OmniTQA(
 
     for plan_idx, plan_data in enumerate(candidate_plans, start=1):
         if verbose:
-            print("\n" + "*" * 40)
-            print(f"🚀 EXECUTING PLAN {plan_idx}/{len(candidate_plans)}")
-            print(f"Note: {plan_data.get('note', 'No note')}")
-            print(f"Steps: {json.dumps(plan_data.get('steps', []), indent=4)}")
-            print("*" * 40)
+            logger.info(
+                "EXECUTING PLAN %d/%d — Note: %s — Steps: %s",
+                plan_idx, len(candidate_plans),
+                plan_data.get('note', 'No note'),
+                json.dumps(plan_data.get('steps', []), indent=4),
+            )
 
         # Build fresh DB connection for this plan
         conn = build_sqlite_from_sample(sample_copy)
@@ -1409,7 +1374,7 @@ def OmniTQA(
             plan_steps = get_topological_order(plan_data["steps"])
         except Exception as e:
             if verbose:
-                print(f"❌ Topological sort failed: {e}")
+                logger.error("Topological sort failed: %s", e)
             all_plan_results.append(
                 _create_result(
                     plan_idx=plan_idx,
@@ -1438,7 +1403,7 @@ def OmniTQA(
             step_op = step.get("operator", "UNKNOWN")
 
             if verbose:
-                print(f"\n📍 P{plan_idx}-STEP {i}: [{step_op}] {step_nl}")
+                logger.info("P%d-STEP %d: [%s] %s", plan_idx, i, step_op, step_nl)
 
             # Resolve Context
             current_schema_md = ""
@@ -1466,15 +1431,14 @@ def OmniTQA(
 
             execution_mode = "LLM" if "LLM_" in step_op else "SQL"
             if verbose:
-                print(f"Current Table Names: {current_table_names}")
-                print("Current Table Previews:")
-                print(preview_md)
+                logger.debug("Current Table Names: %s", current_table_names)
+                logger.debug("Current Table Previews:\n%s", preview_md)
 
             try:
                 # === SQL MODE ===
                 if execution_mode == "SQL":
                     if verbose:
-                        print("   📋 Executing via SQL...")
+                        logger.info("Executing via SQL...")
                     step_start_time = time.time()
                     s2s_msgs = build_complex_step_to_sql_messages(
                         step_nl, current_table_names, current_schema_md, preview_md
@@ -1488,7 +1452,7 @@ def OmniTQA(
                     except Exception as e:
                         if allow_refine:
                             if verbose:
-                                print("   🔄 Refining SQL...")
+                                logger.info("Refining SQL...")
                             refined_raw = refine_with_error(
                                 s2s_msgs, sql_pure, str(e), model=model, api_key=api_key
                             )
@@ -1505,14 +1469,12 @@ def OmniTQA(
                     step_duration = time.time() - step_start_time
 
                     if verbose:
-                        print(f"   ✅ Success: {len(rows)} rows.")
-                        print("SQL Executed:")
-                        print(sql_exec)
-                        print(f"   Columns: {cols}")
+                        logger.info("SQL Success: %d rows.", len(rows))
+                        logger.debug("SQL Executed: %s", sql_exec)
+                        logger.debug("Columns: %s", cols)
                         if rows:
-                            print("   Sample rows (first 3):")
                             for j, row in enumerate(rows[:3], 1):
-                                print(f"      {j}. {row}")
+                                logger.debug("  %d. %s", j, row)
                     step_trace = {
                         "step_index": i,
                         "step_id": step_id,
@@ -1533,7 +1495,7 @@ def OmniTQA(
                 # === LLM MODE ===
                 else:
                     if verbose:
-                        print("   🧠 Executing via LLM Batched...")
+                        logger.info("Executing via LLM Batched...")
                     step_start_time = time.time()
                     exec_res = _execute_llm_batched(
                         conn=conn,
@@ -1556,7 +1518,7 @@ def OmniTQA(
                         # Simple retry logic (minimalized for brevity)
                         if allow_refine:
                             if verbose:
-                                print("   🔄 Refining LLM Execution...")
+                                logger.info("Refining LLM Execution...")
                             # Assuming a recursive call or re-prompt happens here conceptually
                             # For now, we will just fail if the batched exec returned False
                             raise Exception(f"LLM execution failed: {error_str}")
@@ -1570,11 +1532,10 @@ def OmniTQA(
                     step_duration = time.time() - step_start_time
 
                     if verbose:
-                        print(f"   ✅ Success: {len(rows)} rows.")
+                        logger.info("LLM Success: %d rows.", len(rows))
                         if rows:
-                            print("   Sample rows (first 3):")
                             for j, row in enumerate(rows[:3], 1):
-                                print(f"      {j}. {row}")
+                                logger.debug("  %d. %s", j, row)
                     step_trace = {
                         "step_index": i,
                         "step_id": step_id,
@@ -1597,7 +1558,7 @@ def OmniTQA(
                 plan_failed = True
                 fail_reason = str(e)
                 if verbose:
-                    print(f"   ❌ Step Failed: {e}")
+                    logger.error("Step Failed: %s", e)
                 step_duration = (
                     time.time() - step_start_time
                     if "step_start_time" in locals()
@@ -1645,7 +1606,7 @@ def OmniTQA(
             )
         else:
             if verbose:
-                print(f"🎉 Plan {plan_idx} Successful! Result: {last_rows}")
+                logger.info("Plan %d Successful! Result: %s", plan_idx, last_rows)
 
             all_plan_results.append(
                 _create_result(
@@ -1660,8 +1621,6 @@ def OmniTQA(
             )
 
     if verbose:
-        print("\n" + "=" * 80)
-        print(f"🏁 Execution Complete. {len(all_plan_results)} plans executed.")
-        print("=" * 80)
+        logger.info("Execution Complete. %d plans executed.", len(all_plan_results))
 
     return all_plan_results
