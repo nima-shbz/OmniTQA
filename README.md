@@ -5,6 +5,9 @@
 > Nima Shahbazi, Seiji Maekawa, Nikita Bhutani, Estevam Hruschka  
 > Megagon Labs
 
+> **Note:** This is a working repository under active development. For any questions, please contact the first author at [nima@megagon.ai](mailto:nima@megagon.ai).
+
+
 ## Overview
 
 Most table question answering (TQA) and Text-to-SQL systems assume that all query-relevant information lives in well-defined structured columns. In practice, enterprise databases often contain **hybrid schemas** where structured attributes coexist with free-form textual fields. Answering questions over such data requires jointly reasoning over both types of information.
@@ -47,8 +50,6 @@ The main entry point is the Jupyter notebook [`omnitqa.ipynb`](omnitqa.ipynb), w
 | **NL2SQL** (Baseline) | Converts the question to SQL via an LLM, then executes it on a SQLite database. |
 | **Direct-LLM** (Baseline) | Sends the full table as Markdown directly to the LLM for end-to-end QA. |
 | **OmniTQA** | Plans a DAG of relational + semantic operators, optimizes it, and executes through the dual engine. |
-
-> **Note:** This is a working repository under active development. For any questions, please contact the first author at [nima@megagon.ai](mailto:nima@megagon.ai).
 
 ## Evaluation Benchmarks
 
