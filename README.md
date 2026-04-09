@@ -48,6 +48,8 @@ The main entry point is the Jupyter notebook [`omnitqa.ipynb`](omnitqa.ipynb), w
 | **Direct-LLM** (Baseline) | Sends the full table as Markdown directly to the LLM for end-to-end QA. |
 | **OmniTQA** | Plans a DAG of relational + semantic operators, optimizes it, and executes through the dual engine. |
 
+> **Note:** This is a working repository under active development. For any questions, please contact the first author at [nima@megagon.ai](mailto:nima@megagon.ai).
+
 ## Evaluation Benchmarks
 
 OmniTQA is evaluated on a diverse suite of structured and semi-structured TQA benchmarks:
