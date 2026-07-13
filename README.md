@@ -24,15 +24,6 @@ Most table question answering (TQA) and Text-to-SQL systems assume that all quer
 - Python 3.11+
 - An API key for one of the supported LLMs (Gemini, GPT, or a locally-served model via Ollama)
 
-### Installation
-
-```bash
-git clone https://github.com/megagon-internal/OmniTQA.git
-cd OmniTQA
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-```
-
 ### Usage
 
 The main entry point is the Jupyter notebook [`omnitqa.ipynb`](omnitqa.ipynb), which demonstrates all three approaches implemented in [`src/methods.py`](src/methods.py):
